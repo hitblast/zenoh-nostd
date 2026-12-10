@@ -97,7 +97,6 @@ async fn entry(spawner: embassy_executor::Spawner) -> zenoh::ZResult<()> {
 
 ## ⚠️ Limitations
 
-* No serial support yet. ([#11](https://github.com/eclipse-zenoh/zenoh-nostd/issues/11))
 * `Interest` protocol not implemented yet. ([#46](https://github.com/eclipse-zenoh/zenoh-nostd/issues/46))
 
 ---
@@ -137,6 +136,18 @@ ENDPOINT=tcp/127.0.0.1:7447 just std z_pub
 
 ```bash
 WIFI_PASSWORD=* ENDPOINT=tcp/192.168.21.1:7447 just esp32s3 z_sub
+```
+
+### Example: ESP32-S3 Serial over UART (`esp-hal` + `embassy`)
+
+UART examples on ESP32-S3 use `UART1` (`GPIO17` TX, `GPIO18` RX, default `115200` baud, configurable at compile time with `UART_BAUD`) and `serial/uart1` as the default endpoint — no Wi-Fi credentials required. See [platforms/zenoh-embassy/README.md](platforms/zenoh-embassy/README.md) for full serial API documentation.
+
+```bash
+# Listener side (e.g. second board or host serial bridge)
+LISTEN=1 just esp32s3-serial z_sub
+
+# Connector side
+just esp32s3-serial z_pub
 ```
 
 ### Example: Local TCP

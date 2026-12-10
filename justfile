@@ -17,6 +17,8 @@ check:
     cargo clippy --target wasm32-unknown-unknown --examples --no-default-features --features=wasm,web_console,alloc
     WIFI_PASSWORD=* cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,defmt
     WIFI_PASSWORD=* cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,defmt,alloc
+    cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt
+    cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt,alloc
 
 fix:
     cargo clippy -p zenoh-nostd --fix --lib --allow-dirty --allow-staged
@@ -72,6 +74,9 @@ broker:
 
 esp32s3 example *args:
     cargo +esp --config .cargo/config.esp32s3.toml run --release --no-default-features --features="esp32s3,defmt" --features={{ args }} --example {{ example }}
+
+esp32s3-serial example *args:
+    cargo +esp --config .cargo/config.esp32s3.toml run --release --no-default-features --features="esp32s3,serial,defmt" --features={{ args }} --example {{ example }}
 
 std example *args:
     RUST_LOG=info cargo run --no-default-features --features="std,log" --features={{ args }} --example {{ example }}

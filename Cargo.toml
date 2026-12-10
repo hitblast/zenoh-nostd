@@ -102,6 +102,7 @@ esp32s3 = [
     "dep:esp-radio",
     "embassy-executor/defmt",
 ]
+serial = ["zenoh-embassy?/esp-hal"]
 wasm = [
     "dep:zenoh-wasm",
 

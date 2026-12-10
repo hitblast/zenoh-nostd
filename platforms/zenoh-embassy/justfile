@@ -1,6 +1,9 @@
 check:
     cargo clippy
     cargo clippy --features=zenoh-nostd/defmt
+    cargo clippy --no-default-features --features=serial
+    cargo clippy --no-default-features --features=serial,defmt
+    cargo clippy --no-default-features --features=net
 
 fix:
     cargo clippy --fix --lib --allow-dirty --allow-staged
