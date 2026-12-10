@@ -90,7 +90,29 @@ std = [
     "embassy-executor/executor-thread",
     "embassy-time/std",
 ]
+esp32 = [
+    "esp-bootloader-esp-idf/esp32",
+    "esp-hal/esp32",
+    "esp-println/esp32",
+    "esp-rtos/esp32",
+    "esp-radio/esp32",
+    "dep:zenoh-embassy",
+    "dep:getrandom",
+    "dep:esp-bootloader-esp-idf",
+    "dep:esp-hal",
+    "dep:embassy-net",
+    "dep:esp-alloc",
+    "dep:esp-println",
+    "dep:esp-rtos",
+    "dep:esp-radio",
+    "embassy-executor/defmt",
+]
 esp32s3 = [
+    "esp-bootloader-esp-idf/esp32s3",
+    "esp-hal/esp32s3",
+    "esp-println/esp32s3",
+    "esp-rtos/esp32s3",
+    "esp-radio/esp32s3",
     "dep:zenoh-embassy",
     "dep:getrandom",
     "dep:esp-bootloader-esp-idf",
@@ -134,12 +156,12 @@ env_logger = { version = "0.11", optional = true}
 
 getrandom = { version = "0.2.16", features = ["custom"], optional = true }
 embassy-net = { version = "0.8.0", features = ["defmt", "dhcpv4", "medium-ethernet", "tcp", "udp"], optional = true }
-esp-bootloader-esp-idf = { version = "0.4.0", features = ["defmt", "esp32s3"], optional = true }
-esp-hal = { version = "1.0.0", features = ["defmt", "esp32s3", "unstable"], optional = true }
+esp-bootloader-esp-idf = { version = "0.4.0", features = ["defmt"], optional = true }
+esp-hal = { version = "1.0.0", features = ["defmt", "unstable"], optional = true }
 esp-alloc = { version = "0.9.0", features = ["defmt"], optional = true }
-esp-println = { version = "0.16.1", features = ["defmt-espflash", "esp32s3"], optional = true }
-esp-rtos = { version = "0.2.0", features = ["defmt", "esp32s3", "esp-radio", "esp-alloc", "embassy"], optional = true }
-esp-radio = { version = "0.17.0", features = ["unstable", "defmt", "esp-alloc", "esp32s3", "smoltcp", "wifi"], optional = true }
+esp-println = { version = "0.16.1", features = ["defmt-espflash"], optional = true }
+esp-rtos = { version = "0.2.0", features = ["defmt", "esp-radio", "esp-alloc", "embassy"], optional = true }
+esp-radio = { version = "0.17.0", features = ["unstable", "defmt", "esp-alloc", "smoltcp", "wifi"], optional = true }
 defmt = { workspace = true }
 
 wasm-bindgen = { version = "0.2", optional = true }
@@ -148,6 +170,11 @@ wasm-bindgen = { version = "0.2", optional = true }
 path = "examples/z_broker.rs"
 name = "z_broker"
 required-features = ["alloc"]
+
+[[example]]
+path = "examples/z_esp32.rs"
+name = "z_esp32"
+required-features = ["esp32", "serial"]
 
 [profile.dev]
 opt-level = "s"

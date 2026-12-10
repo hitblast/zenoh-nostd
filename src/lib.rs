@@ -11,13 +11,13 @@ use zenoh_nostd::session::*;
 #[cfg(feature = "std")]
 pub use zenoh_std::StdLinkManager as LinkManager;
 
-#[cfg(all(feature = "esp32s3", not(feature = "serial")))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
 pub type LinkManager = zenoh_embassy::EmbassyLinkManager<'static, 512, 3>;
 
-#[cfg(all(feature = "esp32s3", feature = "serial"))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
 const SERIAL_BUF_SIZE: usize = zenoh_embassy::serial_buffer_size(BUFF_SIZE as usize);
 
-#[cfg(all(feature = "esp32s3", feature = "serial"))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
 pub type LinkManager = zenoh_embassy::EmbassySerialLinkManager<
     esp_hal::uart::UartTx<'static, esp_hal::Async>,
     esp_hal::uart::UartRx<'static, esp_hal::Async>,
@@ -28,8 +28,8 @@ pub type LinkManager = zenoh_embassy::EmbassySerialLinkManager<
 #[cfg(feature = "wasm")]
 pub use zenoh_wasm::WasmLinkManager as LinkManager;
 
-#[cfg(all(feature = "esp32s3", not(feature = "serial")))]
-mod esp32s3_app {
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
+mod esp_app {
     pub use embassy_net::{DhcpConfig, Runner, StackResources};
     pub use embassy_time::{Duration, Timer};
     pub use esp_hal::{clock::CpuClock, rng::Rng, timer::timg::TimerGroup};
@@ -43,10 +43,10 @@ mod esp32s3_app {
     pub const PASSWORD: &str = env!("WIFI_PASSWORD");
 }
 
-#[cfg(all(feature = "esp32s3", not(feature = "serial")))]
-use esp32s3_app::*;
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
+use esp_app::*;
 
-#[cfg(all(feature = "esp32s3", feature = "serial"))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
 const UART_BAUD: u32 = match u32::from_str_radix(
     match option_env!("UART_BAUD") {
         Some(v) => v,
@@ -63,7 +63,10 @@ pub const ENDPOINT: &str = match option_env!("ENDPOINT") {
     None => {
         if cfg!(feature = "wasm") {
             "ws/127.0.0.1:7446"
-        } else if cfg!(all(feature = "esp32s3", feature = "serial")) {
+        } else if cfg!(all(
+            any(feature = "esp32", feature = "esp32s3"),
+            feature = "serial"
+        )) {
             "serial/uart1"
         } else {
             "tcp/127.0.0.1:7447"
@@ -93,7 +96,7 @@ pub const LISTEN: bool = matches!(
     Ok(1)
 );
 
-#[cfg(feature = "esp32s3")]
+#[cfg(any(feature = "esp32", feature = "esp32s3"))]
 const BUFF_SIZE: u16 = 512u16;
 #[cfg(feature = "std")]
 const BUFF_SIZE: u16 = u16::MAX;
@@ -178,8 +181,8 @@ impl ZSessionConfig for ExampleConfig {
     }
 }
 
-#[cfg(all(feature = "esp32s3", feature = "serial"))]
-fn init_esp32s3_serial_config() -> ExampleConfig {
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
+fn init_esp_serial_config() -> ExampleConfig {
     use esp_hal::{
         clock::CpuClock,
         timer::timg::TimerGroup,
@@ -197,14 +200,23 @@ fn init_esp32s3_serial_config() -> ExampleConfig {
 
     zenoh::info!("Embassy initialized (serial UART1 @ {} baud)!", UART_BAUD);
 
-    let mut uart = Uart::new(
+    let uart = Uart::new(
         peripherals.UART1,
         UartConfig::default().with_baudrate(UART_BAUD),
     )
-    .expect("Failed to initialize UART1")
-    .with_tx(peripherals.GPIO17)
-    .with_rx(peripherals.GPIO18)
-    .into_async();
+    .expect("Failed to initialize UART1");
+
+    #[cfg(feature = "esp32")]
+    let mut uart = uart
+        .with_tx(peripherals.GPIO18)
+        .with_rx(peripherals.GPIO19)
+        .into_async();
+
+    #[cfg(feature = "esp32s3")]
+    let mut uart = uart
+        .with_tx(peripherals.GPIO17)
+        .with_rx(peripherals.GPIO18)
+        .into_async();
 
     let _ = uart.check_for_rx_errors();
 
@@ -226,12 +238,12 @@ pub async fn init_broker_example(spawner: &embassy_executor::Spawner) -> Example
         let _ = spawner;
         unimplemented!()
     }
-    #[cfg(all(feature = "esp32s3", feature = "serial"))]
+    #[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
     {
         let _ = spawner;
-        init_esp32s3_serial_config()
+        init_esp_serial_config()
     }
-    #[cfg(all(feature = "esp32s3", not(feature = "serial")))]
+    #[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
     {
         use static_cell::StaticCell;
 
@@ -312,12 +324,12 @@ pub async fn init_session_example(spawner: &embassy_executor::Spawner) -> Exampl
             transports: TransportLinkManager::from(LinkManager),
         }
     }
-    #[cfg(all(feature = "esp32s3", feature = "serial"))]
+    #[cfg(all(any(feature = "esp32", feature = "esp32s3"), feature = "serial"))]
     {
         let _ = spawner;
-        init_esp32s3_serial_config()
+        init_esp_serial_config()
     }
-    #[cfg(all(feature = "esp32s3", not(feature = "serial")))]
+    #[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
     {
         use static_cell::StaticCell;
 
@@ -389,7 +401,7 @@ pub async fn init_session_example(spawner: &embassy_executor::Spawner) -> Exampl
     }
 }
 
-#[cfg(all(feature = "esp32s3", not(feature = "serial")))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
 #[embassy_executor::task]
 async fn connection(mut controller: WifiController<'static>) {
     zenoh::info!("start connection task");
@@ -425,7 +437,7 @@ async fn connection(mut controller: WifiController<'static>) {
     }
 }
 
-#[cfg(all(feature = "esp32s3", not(feature = "serial")))]
+#[cfg(all(any(feature = "esp32", feature = "esp32s3"), not(feature = "serial")))]
 #[embassy_executor::task]
 async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
     runner.run().await

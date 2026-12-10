@@ -19,6 +19,7 @@ check:
     WIFI_PASSWORD=* cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,defmt,alloc
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt,alloc
+    cargo +esp --config .cargo/config.esp32.toml check --example z_esp32 --no-default-features --features=esp32,serial,defmt
 
 fix:
     cargo clippy -p zenoh-nostd --fix --lib --allow-dirty --allow-staged
@@ -77,6 +78,9 @@ esp32s3 example *args:
 
 esp32s3-serial example *args:
     cargo +esp --config .cargo/config.esp32s3.toml run --release --no-default-features --features="esp32s3,serial,defmt" --features={{ args }} --example {{ example }}
+
+esp32 *args:
+    cargo +esp --config .cargo/config.esp32.toml run --release --no-default-features --features="esp32,serial,defmt" --features={{ args }} --example z_esp32
 
 std example *args:
     RUST_LOG=info cargo run --no-default-features --features="std,log" --features={{ args }} --example {{ example }}

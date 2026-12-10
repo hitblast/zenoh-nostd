@@ -138,15 +138,22 @@ ENDPOINT=tcp/127.0.0.1:7447 just std z_pub
 WIFI_PASSWORD=* ENDPOINT=tcp/192.168.21.1:7447 just esp32s3 z_sub
 ```
 
-### Example: ESP32-S3 Serial over UART (`esp-hal` + `embassy`)
+### Example: ESP32 / ESP32-S3 Serial over UART (`esp-hal` + `embassy`)
 
-UART examples on ESP32-S3 use `UART1` (`GPIO17` TX, `GPIO18` RX, default `115200` baud, configurable at compile time with `UART_BAUD`) and `serial/uart1` as the default endpoint — no Wi-Fi credentials required. See [platforms/zenoh-embassy/README.md](platforms/zenoh-embassy/README.md) for full serial API documentation.
+UART examples use `UART1` (default `115200` baud, configurable at compile time with `UART_BAUD`, and `serial/uart1` as the default endpoint) with no Wi-Fi credentials required:
+
+* **Classic ESP32** (`examples/z_esp32.rs`): `GPIO18` TX, `GPIO19` RX
+* **ESP32-S3**: `GPIO17` TX, `GPIO18` RX
+
+See [platforms/zenoh-embassy/README.md](platforms/zenoh-embassy/README.md) for full serial API documentation.
 
 ```bash
-# Listener side (e.g. second board or host serial bridge)
-LISTEN=1 just esp32s3-serial z_sub
+# Classic ESP32 (connector / publisher by default, or LISTEN=1 for subscriber)
+just esp32
+LISTEN=1 just esp32
 
-# Connector side
+# ESP32-S3 listener / connector
+LISTEN=1 just esp32s3-serial z_sub
 just esp32s3-serial z_pub
 ```
 
