@@ -1,4 +1,4 @@
-use zenoh_proto::{exts::Value, msgs::*, *};
+use zenoh_proto::{exts::*, fields::*, msgs::*, *};
 
 use crate::{
     api::{
@@ -7,6 +7,7 @@ use crate::{
         session::Session,
     },
     config::ZSessionConfig,
+    io::transport::ZTransportLinkTx,
     session::{GetResponse, Sample},
 };
 
@@ -87,6 +88,57 @@ where
                         state.queryable_callbacks.set_counter(id, count)?;
                         for cb in state.queryable_callbacks.intersects(ke) {
                             cb.call(&query).await;
+                        }
+                    }
+                    NetworkBody::Interest(Interest {
+                        id,
+                        mode,
+                        inner:
+                            InterestInner {
+                                options, wire_expr, ..
+                            },
+                        ..
+                    }) => {
+                        let opts = InterestOptions { options };
+                        if opts.tokens()
+                            && matches!(mode, InterestMode::Current | InterestMode::CurrentFuture)
+                        {
+                            let filter = match wire_expr {
+                                Some(we) if !we.suffix.is_empty() => Some(keyexpr::new(we.suffix)?),
+                                _ => None,
+                            };
+
+                            let mut tx = self.driver.tx().await;
+                            for (token_id, token_ke) in state.matching_tokens(filter) {
+                                let msg = Declare {
+                                    id: Some(id),
+                                    body: DeclareBody::DeclareToken(DeclareToken {
+                                        id: token_id,
+                                        wire_expr: WireExpr::from(keyexpr::from_str_unchecked(
+                                            token_ke,
+                                        )),
+                                    }),
+                                    ..Default::default()
+                                };
+                                tx.send(core::iter::once(NetworkMessage {
+                                    reliability: Reliability::default(),
+                                    qos: QoS::declare(),
+                                    body: NetworkBody::Declare(msg),
+                                }))
+                                .await?;
+                            }
+
+                            let final_msg = Declare {
+                                id: Some(id),
+                                body: DeclareBody::DeclareFinal(DeclareFinal {}),
+                                ..Default::default()
+                            };
+                            tx.send(core::iter::once(NetworkMessage {
+                                reliability: Reliability::default(),
+                                qos: QoS::declare(),
+                                body: NetworkBody::Declare(final_msg),
+                            }))
+                            .await?;
                         }
                     }
                     _ => {}

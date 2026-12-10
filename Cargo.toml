@@ -46,6 +46,7 @@ embedded-io-async = "0.7"
 # Heapless / static
 heapless = { version = "0.8", default-features = false }
 static_cell = "2.1.1"
+serde = { version = "1.0", default-features = false }
 
 # Macros
 proc-macro2 = "1.0"
@@ -80,6 +81,7 @@ log = ["zenoh-nostd/log"]
 defmt = ["zenoh-nostd/defmt"]
 web_console = ["zenoh-nostd/web_console"]
 alloc = ["zenoh-nostd/alloc"]
+ros2 = ["zenoh-nostd/ros2", "dep:serde"]
 
 std = [
     "dep:zenoh-std",
@@ -143,6 +145,7 @@ wasm = [
 zenoh-nostd = { workspace = true }
 
 static_cell = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
 embassy-sync = { workspace = true  }
 embassy-executor = { workspace = true }
 embassy-time = { workspace = true }
@@ -175,6 +178,11 @@ required-features = ["alloc"]
 path = "examples/z_esp32.rs"
 name = "z_esp32"
 required-features = ["esp32", "serial"]
+
+[[example]]
+path = "examples/z_ros2_pub.rs"
+name = "z_ros2_pub"
+required-features = ["ros2"]
 
 [profile.dev]
 opt-level = "s"

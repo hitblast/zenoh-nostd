@@ -14,7 +14,9 @@ version.workspace = true
 default = []
 
 std = []
-alloc = ["dyn-utils/alloc"]
+alloc = ["dyn-utils/alloc", "serde?/alloc"]
+cdr = ["dep:serde"]
+ros2 = ["cdr"]
 
 log = ["std", "zenoh-proto/log", "zenoh-sansio/log"]
 web_console = ["std", "zenoh-proto/web_console", "zenoh-sansio/web_console"]
@@ -29,9 +31,13 @@ zenoh-sansio.workspace = true
 dyn-utils.workspace = true
 heapless.workspace = true
 static_cell.workspace = true
+serde = { workspace = true, optional = true }
 
 embassy-futures.workspace = true
 embassy-time.workspace = true
 embassy-sync.workspace = true
 
 embedded-io-async.workspace = true
+
+[dev-dependencies]
+serde = { version = "1.0", default-features = false, features = ["derive"] }

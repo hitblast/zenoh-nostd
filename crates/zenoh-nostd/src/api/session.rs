@@ -3,7 +3,7 @@ use embassy_sync::{
     mutex::{Mutex, MutexGuard},
 };
 use static_cell::StaticCell;
-use zenoh_proto::{Endpoint, TransportLinkError};
+use zenoh_proto::{CollectionError, Endpoint, TransportLinkError, fields::ZenohIdProto, keyexpr};
 
 use crate::{
     api::callbacks::ZCallbacks,
@@ -16,11 +16,75 @@ use crate::{
 mod run;
 
 pub mod get;
+pub mod liveliness;
 pub mod r#pub;
 pub mod put;
 pub mod querier;
 pub mod queryable;
 pub mod sub;
+
+#[cfg(not(feature = "alloc"))]
+const MAX_TOKENS: usize = 8;
+#[cfg(not(feature = "alloc"))]
+const MAX_TOKEN_KEYEXPR_LEN: usize = 320;
+
+#[cfg(feature = "alloc")]
+type TokenMap = alloc::collections::BTreeMap<u32, alloc::string::String>;
+#[cfg(not(feature = "alloc"))]
+type TokenMap = heapless::FnvIndexMap<u32, heapless::String<MAX_TOKEN_KEYEXPR_LEN>, MAX_TOKENS>;
+
+pub(crate) struct TokenRegistry {
+    tokens: TokenMap,
+}
+
+impl TokenRegistry {
+    pub(crate) fn new() -> Self {
+        Self {
+            tokens: TokenMap::new(),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, id: u32, ke: &keyexpr) -> Result<(), CollectionError> {
+        #[cfg(feature = "alloc")]
+        let stored = alloc::string::String::from(ke.as_str());
+        #[cfg(not(feature = "alloc"))]
+        let stored = heapless::String::try_from(ke.as_str())
+            .map_err(|_| CollectionError::CollectionTooSmall)?;
+
+        if self.tokens.contains_key(&id) {
+            return Err(CollectionError::KeyAlreadyExists);
+        }
+
+        #[cfg(feature = "alloc")]
+        {
+            self.tokens.insert(id, stored);
+            Ok(())
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            self.tokens
+                .insert(id, stored)
+                .map_err(|_| CollectionError::CollectionIsFull)?;
+            Ok(())
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: u32) {
+        self.tokens.remove(&id);
+    }
+
+    pub(crate) fn matching<'a>(
+        &'a self,
+        filter: Option<&'a keyexpr>,
+    ) -> impl Iterator<Item = (u32, &'a str)> {
+        self.tokens
+            .iter()
+            .filter(move |(_, ke)| {
+                filter.is_none_or(|f| keyexpr::from_str_unchecked(ke.as_str()).intersects(f))
+            })
+            .map(|(id, ke)| (*id, ke.as_str()))
+    }
+}
 
 pub(crate) struct SessionState<'res, Config>
 where
@@ -30,6 +94,7 @@ where
     sub_callbacks: Config::SubCallbacks<'res>,
     get_callbacks: Config::GetCallbacks<'res>,
     queryable_callbacks: Config::QueryableCallbacks<'res>,
+    tokens: TokenRegistry,
 }
 
 impl<'res, Config> SessionState<'res, Config>
@@ -42,6 +107,7 @@ where
             sub_callbacks: Config::SubCallbacks::empty(),
             get_callbacks: Config::GetCallbacks::empty(),
             queryable_callbacks: Config::QueryableCallbacks::empty(),
+            tokens: TokenRegistry::new(),
         }
     }
 
@@ -49,6 +115,21 @@ where
         let next = self.next;
         self.next += 1;
         next
+    }
+
+    pub(crate) fn insert_token(&mut self, id: u32, ke: &keyexpr) -> Result<(), CollectionError> {
+        self.tokens.insert(id, ke)
+    }
+
+    pub(crate) fn remove_token(&mut self, id: u32) {
+        self.tokens.remove(id);
+    }
+
+    pub(crate) fn matching_tokens<'a>(
+        &'a self,
+        filter: Option<&'a keyexpr>,
+    ) -> impl Iterator<Item = (u32, &'a str)> {
+        self.tokens.matching(filter)
     }
 }
 
@@ -78,6 +159,11 @@ where
 
     pub(crate) async fn state(&self) -> MutexGuard<'_, NoopRawMutex, SessionState<'res, Config>> {
         self.state.lock().await
+    }
+
+    /// Returns this session's local Zenoh ID.
+    pub fn zid(&self) -> ZenohIdProto {
+        self.driver.mine_zid()
     }
 }
 
@@ -235,4 +321,37 @@ macro_rules! __session {
             ignore_invalid_sn: false,
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_registry_tracks_and_filters_tokens() {
+        let mut reg = TokenRegistry::new();
+        let node_ke = keyexpr::new("@ros2_lv/0/abcd/0/0/NN/%/%/talker").unwrap();
+        let pub_ke = keyexpr::new("@ros2_lv/0/abcd/0/1/MP/%/%/talker/%chatter").unwrap();
+
+        reg.insert(0, node_ke).unwrap();
+        reg.insert(1, pub_ke).unwrap();
+        assert_eq!(
+            reg.insert(1, pub_ke),
+            Err(CollectionError::KeyAlreadyExists)
+        );
+
+        let all_lv = keyexpr::new("@ros2_lv/**").unwrap();
+        assert_eq!(reg.matching(Some(all_lv)).count(), 2);
+        assert_eq!(reg.matching(None).count(), 2);
+
+        let only_nn = keyexpr::new("@ros2_lv/*/*/*/*/NN/**").unwrap();
+        {
+            let matched: heapless::Vec<_, 4> = reg.matching(Some(only_nn)).collect();
+            assert_eq!(matched.as_slice(), &[(0, node_ke.as_str())]);
+        }
+
+        reg.remove(0);
+        assert_eq!(reg.matching(Some(only_nn)).count(), 0);
+        assert_eq!(reg.matching(None).count(), 1);
+    }
 }

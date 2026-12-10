@@ -18,6 +18,7 @@ pub struct Driver<'res, Link, Buff>
 where
     Link: ZLink + 'res,
 {
+    mine_zid: ZenohIdProto,
     zid: ZenohIdProto,
     tx: Mutex<NoopRawMutex, TransportLinkTx<'res, Link::Tx<'res>, Buff>>,
     rx: Mutex<NoopRawMutex, TransportLinkRx<'res, Link::Rx<'res>, Buff>>,
@@ -28,15 +29,22 @@ where
     Link: ZLink,
 {
     pub fn new(transport: &'res mut TransportLink<Link, Buff>) -> Self {
+        let mine_zid = transport.transport().mine_zid;
         let zid = transport.transport().other_zid;
 
         let (tx, rx) = transport.split();
 
         Self {
+            mine_zid,
             zid,
             tx: Mutex::new(tx),
             rx: Mutex::new(rx),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn mine_zid(&self) -> ZenohIdProto {
+        self.mine_zid
     }
 
     #[allow(dead_code)]

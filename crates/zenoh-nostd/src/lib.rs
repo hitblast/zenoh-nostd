@@ -5,9 +5,13 @@ extern crate alloc;
 
 mod api;
 
+#[cfg(feature = "cdr")]
+pub mod cdr;
 mod config;
 mod io;
 mod resources;
+#[cfg(feature = "ros2")]
+pub mod ros2;
 
 pub mod session {
     pub use super::config::ZSessionConfig;
@@ -15,14 +19,14 @@ pub mod session {
     pub use super::resources::Resources;
     #[doc(hidden)]
     pub use static_cell::StaticCell as __StaticCell;
-    pub use zenoh_proto::{Endpoint, Error};
+    pub use zenoh_proto::{Endpoint, Error, fields::ZenohIdProto};
 
     pub use super::api::{
         query::*,
         response::*,
         sample::*,
         session::{Session, SessionBuilder, StaticSessionBuilder},
-        session::{get::*, r#pub::*, put::*, querier::*, queryable::*, sub::*},
+        session::{get::*, liveliness::*, r#pub::*, put::*, querier::*, queryable::*, sub::*},
     };
 
     pub mod zenoh {
@@ -40,7 +44,7 @@ pub mod session {
 pub mod broker {
     pub use super::config::ZBrokerConfig;
     pub use super::io::transport::TransportLinkManager;
-    pub use zenoh_proto::{Endpoint, Error};
+    pub use zenoh_proto::{Endpoint, Error, fields::ZenohIdProto};
 
     pub use super::api::broker::Broker;
 

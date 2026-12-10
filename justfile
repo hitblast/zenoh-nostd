@@ -6,6 +6,8 @@ check:
     cargo clippy -p zenoh-nostd --features=defmt
     cargo clippy -p zenoh-nostd --features=web_console
     cargo clippy -p zenoh-nostd --features=alloc
+    cargo clippy -p zenoh-nostd --features=ros2
+    cargo clippy -p zenoh-nostd --features=ros2,alloc
 
     cd platforms/zenoh-std && just check
     cd platforms/zenoh-wasm && just check
@@ -13,13 +15,16 @@ check:
 
     cargo clippy --examples --features=std,log
     cargo clippy --examples --features=std,log,alloc
+    cargo clippy --examples --features=std,log,ros2
     cargo clippy --target wasm32-unknown-unknown --examples --no-default-features --features=wasm,web_console
     cargo clippy --target wasm32-unknown-unknown --examples --no-default-features --features=wasm,web_console,alloc
     WIFI_PASSWORD=* cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,defmt
     WIFI_PASSWORD=* cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,defmt,alloc
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt,alloc
+    cargo +esp --config .cargo/config.esp32s3.toml check --example z_ros2_pub --no-default-features --features=esp32s3,serial,defmt,ros2
     cargo +esp --config .cargo/config.esp32.toml check --example z_esp32 --no-default-features --features=esp32,serial,defmt
+    cargo +esp --config .cargo/config.esp32.toml check --example z_ros2_pub --no-default-features --features=esp32,serial,defmt,ros2
 
 fix:
     cargo clippy -p zenoh-nostd --fix --lib --allow-dirty --allow-staged

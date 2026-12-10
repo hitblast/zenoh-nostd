@@ -97,6 +97,12 @@ impl core::fmt::Debug for ZenohIdProto {
     }
 }
 
+impl core::fmt::Display for ZenohIdProto {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl Default for ZenohIdProto {
     fn default() -> Self {
         Self(uhlc::ID::rand())
