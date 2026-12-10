@@ -184,6 +184,11 @@ path = "examples/z_ros2_pub.rs"
 name = "z_ros2_pub"
 required-features = ["ros2"]
 
+[[example]]
+path = "examples/z_ros2_sub.rs"
+name = "z_ros2_sub"
+required-features = ["ros2"]
+
 [profile.dev]
 opt-level = "s"
 lto = false

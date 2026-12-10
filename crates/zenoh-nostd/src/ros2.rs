@@ -10,6 +10,9 @@ use zenoh_proto::{CollectionError, Error, KeyexprError, fields::ZenohIdProto, ke
 #[cfg(feature = "defmt")]
 use zenoh_proto::logging::defmt;
 
+/// Fixed-capacity UTF-8 buffer returned by ROS 2 key-expression builders.
+pub type Ros2Keyexpr<const N: usize> = heapless::String<N>;
+
 /// Length in bytes of an `rmw_zenoh_cpp` Zenoh message attachment.
 pub const ATTACHMENT_LEN: usize = 33;
 

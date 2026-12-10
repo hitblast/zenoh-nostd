@@ -23,8 +23,10 @@ check:
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt
     cargo +esp --config .cargo/config.esp32s3.toml check --examples --no-default-features --features=esp32s3,serial,defmt,alloc
     cargo +esp --config .cargo/config.esp32s3.toml check --example z_ros2_pub --no-default-features --features=esp32s3,serial,defmt,ros2
+    cargo +esp --config .cargo/config.esp32s3.toml check --example z_ros2_sub --no-default-features --features=esp32s3,serial,defmt,ros2
     cargo +esp --config .cargo/config.esp32.toml check --example z_esp32 --no-default-features --features=esp32,serial,defmt
     cargo +esp --config .cargo/config.esp32.toml check --example z_ros2_pub --no-default-features --features=esp32,serial,defmt,ros2
+    cargo +esp --config .cargo/config.esp32.toml check --example z_ros2_sub --no-default-features --features=esp32,serial,defmt,ros2
 
 fix:
     cargo clippy -p zenoh-nostd --fix --lib --allow-dirty --allow-staged
