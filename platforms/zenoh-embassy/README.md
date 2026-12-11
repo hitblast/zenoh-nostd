@@ -28,20 +28,21 @@ zenoh-embassy = { path = "platforms/zenoh-embassy", default-features = false, fe
 
 ## Serial Wire Format (`z-serial`)
 
-`EmbassySerialLink` is a message-framed (`is_streamed() == false`) link implementing the `z-serial` framing protocol so `zenoh-nostd` nodes can communicate over UART with another `zenoh-nostd` device, `zenoh-pico`, or `zenohd`:
+`EmbassySerialLink` is a message-framed (`is_streamed() == false`) link implementing the `z-serial` framing protocol (`z-serial 0.3.1`) so `zenoh-nostd` nodes can communicate over UART with another `zenoh-nostd` device, `zenoh-pico`, or `zenohd`:
 
 ```text
-+--------------------+-------------------+--------------------+
-| len (2 B, u16 LE)  | Zenoh Payload (N) | CRC-32 (4 B, LE)   |
-+--------------------+-------------------+--------------------+
-                       |
-                       v  COBS encode (eliminates all 0x00)
-+----------------------------------------------+--------------+
-| COBS-encoded frame                           | 0x00 (delim) |
-+----------------------------------------------+--------------+
++------------+-------------------+-------------------+--------------------+
+| hdr (1 B)  | len (2 B, u16 LE) | Zenoh Payload (N) | CRC-32 (4 B, LE)   |
++------------+-------------------+-------------------+--------------------+
+                                    |
+                                    v  COBS encode (eliminates all 0x00)
++----------------------------------------------------------+--------------+
+| COBS-encoded frame                                       | 0x00 (delim) |
++----------------------------------------------------------+--------------+
 ```
 
-- **Checksum:** CRC-32/ISO-HDLC (polynomial `0xEDB88320`, init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`), computed over `[len_le | payload]`.
+- **Link Handshake:** `connect()` sends empty frames with `I` (`0x01`) until `listen()` responds with `I | A` (`0x03`), matching `z-serial`.
+- **Checksum:** `z-serial` CRC-32 (polynomial `0x04C11DB7`, right-shifted, init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`), computed over the payload bytes.
 - **Resynchronization:** Empty `0x00` frames are skipped; frames failing COBS decoding, length verification, or CRC-32 verification are dropped; oversized frames (> `BUF`) discard bytes until the next `0x00` delimiter.
 - **Cancellation Safety:** Incoming bytes are buffered in `EmbassySerialLink` / `EmbassySerialLinkRx` state across `.await` points, preserving partial frames if `zenoh-nostd`'s `Driver::run` `select3` keepalive timer cancels a pending `read()` mid-frame.
 - **Resource Reuse:** When an `EmbassySerialLink` leased from `EmbassySerialLinkManager` is dropped, the underlying `(Tx, Rx)` port and buffers are returned to the pool automatically.
@@ -54,13 +55,13 @@ zenoh-embassy = { path = "platforms/zenoh-embassy", default-features = false, fe
 
 #### `pub const fn serial_buffer_size(mtu: usize) -> usize`
 
-Computes the exact TX/RX buffer size (in bytes) required to frame a Zenoh payload of `mtu` bytes (accounting for the 2-byte length, 4-byte CRC-32, worst-case COBS overhead, and trailing `0x00` delimiter).
+Computes the exact TX/RX buffer size (in bytes) required to frame a Zenoh payload of `mtu` bytes (accounting for the 1-byte header, 2-byte length, 4-byte CRC-32, worst-case COBS overhead, and trailing `0x00` delimiter).
 
 #### `pub const fn serial_mtu_for_buffer(buf_len: usize) -> u16`
 
-Computes the maximum Zenoh payload MTU that fits inside a `buf_len`-byte serial buffer. Panics at compile time if `buf_len < 8`.
+Computes the maximum Zenoh payload MTU that fits inside a `buf_len`-byte serial buffer. Panics at compile time if `buf_len < 9`.
 
-> **Tip:** Match `BUF` to your `ZSessionConfig::Buff` size using `const SERIAL_BUF: usize = zenoh_embassy::serial_buffer_size(BUFF_SIZE);` (for example, `serial_buffer_size(512) == 522`).
+> **Tip:** Match `BUF` to your `ZSessionConfig::Buff` size using `const SERIAL_BUF: usize = zenoh_embassy::serial_buffer_size(BUFF_SIZE);` (for example, `serial_buffer_size(512) == 523`).
 
 ---
 

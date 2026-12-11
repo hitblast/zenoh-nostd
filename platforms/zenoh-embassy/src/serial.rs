@@ -1,14 +1,22 @@
 use core::cell::{RefCell, UnsafeCell};
 
+use embassy_futures::select::{Either, select};
+use embassy_time::{Duration, Timer};
 use embedded_io_async::{Read, Write};
 use zenoh_nostd::platform::*;
 
-/// Overhead bytes added before COBS encoding: 2-byte LE length + 4-byte LE CRC-32.
-const FRAME_HEADER_AND_TRAILER_LEN: usize = 6;
+/// Overhead bytes added before COBS encoding: 1-byte header + 2-byte LE length + 4-byte LE CRC-32.
+const FRAME_HEADER_AND_TRAILER_LEN: usize = 7;
+const PAYLOAD_OFFSET: usize = 3;
+
+const HDR_DATA: u8 = 0x00;
+const I_FLAG: u8 = 0x01;
+const A_FLAG: u8 = 0x02;
+const R_FLAG: u8 = 0x04;
 
 /// Returns the minimum serial TX/RX buffer size (in bytes) required to frame a
-/// Zenoh payload of `mtu` bytes using `z-serial` framing (2-byte LE length,
-/// payload, 4-byte LE CRC-32, COBS encoding, and trailing `0x00` delimiter).
+/// Zenoh payload of `mtu` bytes using `z-serial` framing (1-byte header, 2-byte
+/// LE length, payload, 4-byte LE CRC-32, COBS encoding, and trailing `0x00` delimiter).
 pub const fn serial_buffer_size(mtu: usize) -> usize {
     let raw = mtu + FRAME_HEADER_AND_TRAILER_LEN;
     raw + raw.div_ceil(254) + 1
@@ -17,11 +25,11 @@ pub const fn serial_buffer_size(mtu: usize) -> usize {
 /// Returns the maximum Zenoh payload MTU (in bytes) that fits inside a serial
 /// buffer of `buf_len` bytes.
 ///
-/// Panics at compile time if `buf_len < 8` (the minimum size needed for a
+/// Panics at compile time if `buf_len < 9` (the minimum size needed for a
 /// 0-byte framed message).
 pub const fn serial_mtu_for_buffer(buf_len: usize) -> u16 {
-    assert!(buf_len >= 8, "serial buffer size must be at least 8 bytes");
-    let mut mtu = buf_len - 8;
+    assert!(buf_len >= 9, "serial buffer size must be at least 9 bytes");
+    let mut mtu = buf_len - 9;
     if mtu > u16::MAX as usize {
         mtu = u16::MAX as usize;
     }
@@ -31,6 +39,7 @@ pub const fn serial_mtu_for_buffer(buf_len: usize) -> u16 {
     mtu as u16
 }
 
+// Matches `z-serial`'s CRC-32 table (polynomial `0x04C11DB7`, right-shifted).
 const CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -39,7 +48,7 @@ const CRC32_TABLE: [u32; 256] = {
         let mut j = 0;
         while j < 8 {
             if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
+                crc = 0x04C1_1DB7 ^ (crc >> 1);
             } else {
                 crc >>= 1;
             }
@@ -51,20 +60,12 @@ const CRC32_TABLE: [u32; 256] = {
     table
 };
 
-fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+fn crc32(data: &[u8]) -> u32 {
+    let mut acc = 0xFFFF_FFFFu32;
     for &byte in data {
-        let idx = ((crc ^ byte as u32) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+        acc = (acc >> 8) ^ CRC32_TABLE[((acc & 0xFF) ^ byte as u32) as usize];
     }
-    crc
-}
-
-fn crc32(slices: &[&[u8]]) -> u32 {
-    let mut crc = 0xFFFF_FFFF;
-    for slice in slices {
-        crc = crc32_update(crc, slice);
-    }
-    crc ^ 0xFFFF_FFFF
+    !acc
 }
 
 #[derive(Copy, Clone)]
@@ -160,14 +161,15 @@ impl<'a> CobsEncoder<'a> {
     }
 }
 
-fn encode_frame(payload: &[u8], out: &mut [u8]) -> Result<usize, ()> {
+fn encode_frame(hdr: u8, payload: &[u8], out: &mut [u8]) -> Result<usize, ()> {
     let Ok(len_u16) = u16::try_from(payload.len()) else {
         return Err(());
     };
     let len_bytes = len_u16.to_le_bytes();
-    let checksum = crc32(&[&len_bytes, payload]).to_le_bytes();
+    let checksum = crc32(payload).to_le_bytes();
 
     let mut encoder = CobsEncoder::new(out)?;
+    encoder.push_byte(hdr)?;
     encoder.push_slice(&len_bytes)?;
     encoder.push_slice(payload)?;
     encoder.push_slice(&checksum)?;
@@ -214,19 +216,20 @@ fn cobs_decode_in_place(buf: &mut [u8]) -> Result<usize, ()> {
     Ok(write_idx)
 }
 
-fn decode_frame_in_place(buf: &mut [u8]) -> Result<usize, ()> {
+fn decode_frame_in_place(buf: &mut [u8]) -> Result<(u8, usize), ()> {
     let decoded_len = cobs_decode_in_place(buf)?;
     if decoded_len < FRAME_HEADER_AND_TRAILER_LEN {
         return Err(());
     }
 
-    let payload_len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
+    let hdr = buf[0];
+    let payload_len = u16::from_le_bytes([buf[1], buf[2]]) as usize;
     if decoded_len != FRAME_HEADER_AND_TRAILER_LEN + payload_len {
         return Err(());
     }
 
-    let body_end = 2 + payload_len;
-    let expected_crc = crc32(&[&buf[..body_end]]);
+    let body_end = PAYLOAD_OFFSET + payload_len;
+    let expected_crc = crc32(&buf[PAYLOAD_OFFSET..body_end]);
     let received_crc = u32::from_le_bytes([
         buf[body_end],
         buf[body_end + 1],
@@ -238,7 +241,7 @@ fn decode_frame_in_place(buf: &mut [u8]) -> Result<usize, ()> {
         return Err(());
     }
 
-    Ok(payload_len)
+    Ok((hdr, payload_len))
 }
 
 /// A pair of asynchronous UART TX and RX halves.
@@ -329,7 +332,7 @@ impl<Tx, Rx, const BUF: usize, const PORTS: usize> EmbassySerialLinkManager<Tx, 
     /// Creates an empty serial link manager with capacity for `PORTS` ports.
     pub fn empty() -> Self {
         const {
-            assert!(BUF >= 8, "serial buffer size must be at least 8 bytes");
+            assert!(BUF >= 9, "serial buffer size must be at least 9 bytes");
             assert!(PORTS >= 1, "serial link manager must have at least 1 port");
         }
 
@@ -495,14 +498,17 @@ where
             .allocate(endpoint.address().as_str())
             .ok_or(LinkError::CouldNotConnect)?;
 
-        Ok(EmbassySerialLink::from_pool(
+        let mut link = EmbassySerialLink::from_pool(
             alloc.port,
             alloc.tx_buf,
             alloc.rx_buf,
             self.mtu(),
             alloc.idx,
             &self.pool,
-        ))
+        );
+
+        zserial_connect(&mut link).await?;
+        Ok(link)
     }
 
     async fn listen(
@@ -517,21 +523,24 @@ where
             .allocate(endpoint.address().as_str())
             .ok_or(LinkError::CouldNotListen)?;
 
-        Ok(EmbassySerialLink::from_pool(
+        let mut link = EmbassySerialLink::from_pool(
             alloc.port,
             alloc.tx_buf,
             alloc.rx_buf,
             self.mtu(),
             alloc.idx,
             &self.pool,
-        ))
+        );
+
+        zserial_accept(&mut link).await?;
+        Ok(link)
     }
 }
 
 /// A framed Zenoh serial link over an async UART (`embedded_io_async::{Read, Write}`).
 ///
 /// Frames are encoded using the `z-serial` wire format:
-/// `COBS([len_le: u16 | payload | crc32_le: u32]) + 0x00`.
+/// `COBS([hdr: u8 | len_le: u16 | payload | crc32_le: u32]) + 0x00`.
 pub struct EmbassySerialLink<'a, Tx, Rx>
 where
     Tx: Write,
@@ -554,7 +563,7 @@ where
     /// Creates a standalone serial link using caller-provided TX and RX framing buffers.
     pub fn new(tx: Tx, rx: Rx, tx_buf: &'a mut [u8], rx_buf: &'a mut [u8]) -> Self {
         let min_buf = tx_buf.len().min(rx_buf.len());
-        assert!(min_buf >= 8, "serial buffer size must be at least 8 bytes");
+        assert!(min_buf >= 9, "serial buffer size must be at least 9 bytes");
         let mtu = compute_mtu_runtime(min_buf);
 
         Self {
@@ -636,17 +645,18 @@ pub struct EmbassySerialLinkRx<'link, Rx> {
 }
 
 fn compute_mtu_runtime(buf_len: usize) -> u16 {
-    let mut mtu = buf_len.saturating_sub(8).min(u16::MAX as usize);
+    let mut mtu = buf_len.saturating_sub(9).min(u16::MAX as usize);
     while serial_buffer_size(mtu) > buf_len {
         mtu -= 1;
     }
     mtu as u16
 }
 
-async fn write_serial_frame<Tx: Write>(
+async fn write_serial_raw_frame<Tx: Write>(
     tx: &mut Tx,
     tx_buf: &mut [u8],
     mtu: u16,
+    hdr: u8,
     buffer: &[u8],
 ) -> core::result::Result<(), LinkError> {
     if buffer.len() > mtu as usize {
@@ -658,7 +668,7 @@ async fn write_serial_frame<Tx: Write>(
         zenoh::zbail!(LinkError::LinkTxFailed);
     }
 
-    let encoded_len = encode_frame(buffer, tx_buf).map_err(|_| LinkError::LinkTxFailed)?;
+    let encoded_len = encode_frame(hdr, buffer, tx_buf).map_err(|_| LinkError::LinkTxFailed)?;
 
     tx.write_all(&tx_buf[..encoded_len])
         .await
@@ -669,6 +679,15 @@ async fn write_serial_frame<Tx: Write>(
     Ok(())
 }
 
+async fn write_serial_frame<Tx: Write>(
+    tx: &mut Tx,
+    tx_buf: &mut [u8],
+    mtu: u16,
+    buffer: &[u8],
+) -> core::result::Result<(), LinkError> {
+    write_serial_raw_frame(tx, tx_buf, mtu, HDR_DATA, buffer).await
+}
+
 fn consume_rx_bytes(rx_buf: &mut [u8], rx_len: &mut usize, count: usize) {
     let remain = *rx_len - count;
     if remain > 0 {
@@ -677,13 +696,13 @@ fn consume_rx_bytes(rx_buf: &mut [u8], rx_len: &mut usize, count: usize) {
     *rx_len = remain;
 }
 
-async fn read_serial_frame<Rx: Read>(
+async fn read_serial_raw_frame<Rx: Read>(
     rx: &mut Rx,
     rx_buf: &mut [u8],
     rx_len: &mut usize,
     overflow_discard: &mut bool,
     out_buf: &mut [u8],
-) -> core::result::Result<usize, LinkError> {
+) -> core::result::Result<(u8, usize), LinkError> {
     loop {
         if let Some(delim_pos) = rx_buf[..*rx_len].iter().position(|&b| b == 0x00) {
             if delim_pos == 0 {
@@ -693,7 +712,7 @@ async fn read_serial_frame<Rx: Read>(
 
             let decoded = decode_frame_in_place(&mut rx_buf[..delim_pos]);
             match decoded {
-                Ok(payload_len) => {
+                Ok((hdr, payload_len)) => {
                     if out_buf.len() < payload_len {
                         consume_rx_bytes(rx_buf, rx_len, delim_pos + 1);
                         zenoh::error!(
@@ -704,9 +723,12 @@ async fn read_serial_frame<Rx: Read>(
                         zenoh::zbail!(LinkError::LinkRxFailed);
                     }
 
-                    out_buf[..payload_len].copy_from_slice(&rx_buf[2..2 + payload_len]);
+                    if payload_len > 0 {
+                        out_buf[..payload_len]
+                            .copy_from_slice(&rx_buf[PAYLOAD_OFFSET..PAYLOAD_OFFSET + payload_len]);
+                    }
                     consume_rx_bytes(rx_buf, rx_len, delim_pos + 1);
-                    return Ok(payload_len);
+                    return Ok((hdr, payload_len));
                 }
                 Err(()) => {
                     zenoh::warn!("Dropping corrupted serial frame");
@@ -754,6 +776,91 @@ async fn read_serial_frame<Rx: Read>(
         }
 
         *rx_len += n;
+    }
+}
+
+async fn read_serial_frame<Rx: Read>(
+    rx: &mut Rx,
+    rx_buf: &mut [u8],
+    rx_len: &mut usize,
+    overflow_discard: &mut bool,
+    out_buf: &mut [u8],
+) -> core::result::Result<usize, LinkError> {
+    loop {
+        let (hdr, payload_len) =
+            read_serial_raw_frame(rx, rx_buf, rx_len, overflow_discard, out_buf).await?;
+
+        if (hdr & (I_FLAG | R_FLAG)) != 0 {
+            zenoh::warn!("Received z-serial control frame (hdr=0x{:02x}) on open link", hdr);
+            zenoh::zbail!(LinkError::LinkRxFailed);
+        }
+
+        if hdr == HDR_DATA {
+            return Ok(payload_len);
+        }
+    }
+}
+
+async fn zserial_connect<Tx: Write, Rx: Read>(
+    link: &mut EmbassySerialLink<'_, Tx, Rx>,
+) -> core::result::Result<(), LinkError> {
+    let port = link.port.as_mut().ok_or(LinkError::CouldNotConnect)?;
+    let mut ctrl_buf = [0u8; 0];
+
+    loop {
+        write_serial_raw_frame(&mut port.tx, link.tx_buf, link.mtu, I_FLAG, &[])
+            .await
+            .map_err(|_| LinkError::CouldNotConnect)?;
+
+        match select(
+            Timer::after(Duration::from_millis(1000)),
+            read_serial_raw_frame(
+                &mut port.rx,
+                link.rx_buf,
+                &mut link.rx_len,
+                &mut link.overflow_discard,
+                &mut ctrl_buf,
+            ),
+        )
+        .await
+        {
+            Either::First(()) => continue,
+            Either::Second(Ok((hdr, _))) => {
+                if (hdr & (I_FLAG | A_FLAG)) == (I_FLAG | A_FLAG) {
+                    return Ok(());
+                }
+                Timer::after(Duration::from_millis(250)).await;
+            }
+            Either::Second(Err(_)) => {
+                Timer::after(Duration::from_millis(250)).await;
+            }
+        }
+    }
+}
+
+async fn zserial_accept<Tx: Write, Rx: Read>(
+    link: &mut EmbassySerialLink<'_, Tx, Rx>,
+) -> core::result::Result<(), LinkError> {
+    let port = link.port.as_mut().ok_or(LinkError::CouldNotListen)?;
+    let mut ctrl_buf = [0u8; 0];
+
+    loop {
+        let (hdr, _) = read_serial_raw_frame(
+            &mut port.rx,
+            link.rx_buf,
+            &mut link.rx_len,
+            &mut link.overflow_discard,
+            &mut ctrl_buf,
+        )
+        .await
+        .map_err(|_| LinkError::CouldNotListen)?;
+
+        if (hdr & I_FLAG) != 0 {
+            write_serial_raw_frame(&mut port.tx, link.tx_buf, link.mtu, I_FLAG | A_FLAG, &[])
+                .await
+                .map_err(|_| LinkError::CouldNotListen)?;
+            return Ok(());
+        }
     }
 }
 
@@ -1007,10 +1114,23 @@ mod tests {
     }
 
     #[test]
-    fn crc32_standard_vector() {
-        assert_eq!(crc32(&[b"123456789"]), 0xCBF4_3926);
-        assert_eq!(crc32(&[b"1234", b"56789"]), 0xCBF4_3926);
-        assert_eq!(crc32(&[&[]]), 0x0000_0000);
+    fn crc32_and_zserial_wire_vectors() {
+        assert_eq!(crc32(&[]), 0x0000_0000);
+        assert_eq!(crc32(&[0x00, 0x11, 0x00]), 0xF975_EC73);
+        assert_eq!(crc32(&[0x11, 0x22, 0x00, 0x33]), 0xFB6D_038D);
+
+        let mut wire = [0u8; 32];
+        let n1 = encode_frame(HDR_DATA, &[0x00, 0x11, 0x00], &mut wire).unwrap();
+        assert_eq!(
+            &wire[..n1],
+            &[0x01, 0x02, 0x03, 0x01, 0x02, 0x11, 0x05, 0x73, 0xEC, 0x75, 0xF9, 0x00]
+        );
+
+        let n2 = encode_frame(HDR_DATA, &[0x11, 0x22, 0x00, 0x33], &mut wire).unwrap();
+        assert_eq!(
+            &wire[..n2],
+            &[0x01, 0x02, 0x04, 0x03, 0x11, 0x22, 0x06, 0x33, 0x8D, 0x03, 0x6D, 0xFB, 0x00]
+        );
     }
 
     #[test]
@@ -1022,23 +1142,31 @@ mod tests {
             // Worst-case 1: all non-zero bytes (0xAA)
             let payload_nonzero = vec![0xAAu8; mtu];
             let mut wire = vec![0u8; buf_size];
-            let n = encode_frame(&payload_nonzero, &mut wire).unwrap();
+            let n = encode_frame(HDR_DATA, &payload_nonzero, &mut wire).unwrap();
             assert!(n <= buf_size);
             assert_eq!(wire[n - 1], 0x00);
             assert!(!wire[..n - 1].contains(&0x00));
-            let decoded_len = decode_frame_in_place(&mut wire[..n - 1]).unwrap();
+            let (hdr, decoded_len) = decode_frame_in_place(&mut wire[..n - 1]).unwrap();
+            assert_eq!(hdr, HDR_DATA);
             assert_eq!(decoded_len, mtu);
-            assert_eq!(&wire[2..2 + decoded_len], &payload_nonzero[..]);
+            assert_eq!(
+                &wire[PAYLOAD_OFFSET..PAYLOAD_OFFSET + decoded_len],
+                &payload_nonzero[..]
+            );
 
             // Worst-case 2: all zero bytes (0x00)
             let payload_zero = vec![0x00u8; mtu];
-            let n = encode_frame(&payload_zero, &mut wire).unwrap();
+            let n = encode_frame(HDR_DATA, &payload_zero, &mut wire).unwrap();
             assert!(n <= buf_size);
             assert_eq!(wire[n - 1], 0x00);
             assert!(!wire[..n - 1].contains(&0x00));
-            let decoded_len = decode_frame_in_place(&mut wire[..n - 1]).unwrap();
+            let (hdr, decoded_len) = decode_frame_in_place(&mut wire[..n - 1]).unwrap();
+            assert_eq!(hdr, HDR_DATA);
             assert_eq!(decoded_len, mtu);
-            assert_eq!(&wire[2..2 + decoded_len], &payload_zero[..]);
+            assert_eq!(
+                &wire[PAYLOAD_OFFSET..PAYLOAD_OFFSET + decoded_len],
+                &payload_zero[..]
+            );
         }
     }
 
@@ -1046,7 +1174,7 @@ mod tests {
     fn corrupted_frames_are_rejected() {
         let mut wire = [0u8; 64];
         let payload = b"hello zenoh";
-        let n = encode_frame(payload, &mut wire).unwrap();
+        let n = encode_frame(HDR_DATA, payload, &mut wire).unwrap();
 
         // Flip a bit in the encoded payload body
         let mut bad_crc = wire;
@@ -1100,45 +1228,64 @@ mod tests {
         });
     }
 
+    #[embassy_executor::task]
+    async fn manager_routing_task(tx: std::sync::mpsc::Sender<()>) {
+        let (a_tx, b_rx) = mock_pipe(64);
+        let (b_tx, a_rx) = mock_pipe(64);
+        let (unused_tx, unused_rx) = mock_pipe(64);
+
+        let manager_a = EmbassySerialLinkManager::<_, _, 128, 2>::empty()
+            .with_port("uart1", a_tx, a_rx)
+            .unwrap()
+            .with_port("uart2", unused_tx, unused_rx)
+            .unwrap();
+        let manager_b = EmbassySerialLinkManager::<_, _, 128, 1>::empty()
+            .with_port("uart1", b_tx, b_rx)
+            .unwrap();
+
+        let ep1 = Endpoint::try_from("serial/uart1").unwrap();
+        let ep3 = Endpoint::try_from("serial/uart3").unwrap();
+        let tcp_ep = Endpoint::try_from("tcp/127.0.0.1:7447").unwrap();
+
+        // Non-serial protocol rejected
+        assert!(manager_a.connect(tcp_ep).await.is_err());
+        // Unknown port name rejected when no wildcard slot exists
+        assert!(manager_a.connect(ep3).await.is_err());
+
+        {
+            let (la, lb) = join(manager_a.listen(ep1.clone()), manager_b.connect(ep1.clone())).await;
+            let mut la = la.unwrap();
+            let mut lb = lb.unwrap();
+
+            // Already leased port cannot be leased twice concurrently
+            assert!(manager_a.listen(ep1.clone()).await.is_err());
+
+            la.write_all(b"ping").await.unwrap();
+            let mut buf = [0u8; 64];
+            let n = lb.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"ping");
+        }
+
+        // After dropping la and lb, both ports are released and reusable
+        let (la_again, lb_again) = join(manager_a.listen(ep1.clone()), manager_b.connect(ep1)).await;
+        assert!(la_again.is_ok());
+        assert!(lb_again.is_ok());
+
+        let _ = tx.send(());
+    }
+
     #[test]
     fn manager_port_release_and_named_routing() {
-        block_on(async {
-            let (w1, r1) = mock_pipe(64);
-            let (w2, r2) = mock_pipe(64);
-
-            let manager = EmbassySerialLinkManager::<_, _, 128, 2>::empty()
-                .with_port("uart1", w1, r1)
-                .unwrap()
-                .with_port("uart2", w2, r2)
-                .unwrap();
-
-            let ep1 = Endpoint::try_from("serial/uart1").unwrap();
-            let ep2 = Endpoint::try_from("serial/uart2").unwrap();
-            let ep3 = Endpoint::try_from("serial/uart3").unwrap();
-            let tcp_ep = Endpoint::try_from("tcp/127.0.0.1:7447").unwrap();
-
-            // Non-serial protocol rejected
-            assert!(manager.connect(tcp_ep).await.is_err());
-            // Unknown port name rejected when no wildcard slot exists
-            assert!(manager.connect(ep3).await.is_err());
-
-            {
-                let mut l1 = manager.connect(ep1.clone()).await.unwrap();
-                let _l2 = manager.listen(ep2.clone()).await.unwrap();
-
-                // Already leased port cannot be leased twice concurrently
-                assert!(manager.connect(ep1.clone()).await.is_err());
-
-                l1.write_all(b"ping").await.unwrap();
-                let mut buf = [0u8; 64];
-                let n = l1.read(&mut buf).await.unwrap();
-                assert_eq!(&buf[..n], b"ping");
-            }
-
-            // After dropping l1 and _l2, both ports are released and reusable
-            let _l1_again = manager.connect(ep1).await.unwrap();
-            let _l2_again = manager.listen(ep2).await.unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let executor = Box::leak(Box::new(Executor::new()));
+            executor.run(|spawner| {
+                spawner.must_spawn(manager_routing_task(tx));
+            });
         });
+
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("manager routing test timed out");
     }
 
     struct TestSessionConfig<const BUF: usize> {
@@ -1274,7 +1421,7 @@ mod tests {
 
             let mut wire = [0u8; 128];
             let payload = b"split-across-select-cancellation";
-            let n = encode_frame(payload, &mut wire).unwrap();
+            let n = encode_frame(HDR_DATA, payload, &mut wire).unwrap();
 
             // Deliver only the first half of the COBS frame
             let split_at = n / 2;

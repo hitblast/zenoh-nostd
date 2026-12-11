@@ -145,7 +145,10 @@ impl<LinkManager> TransportLinkManager<LinkManager> {
                 .await
         };
 
-        let transport = with_timeout(self.open_timeout.try_into().unwrap(), connect())
+        let transport = with_timeout(
+            embassy_time::Duration::try_from(self.open_timeout).unwrap(),
+            connect(),
+        )
             .await
             .map_err(|_| TransportLinkError::OpenTimeout)?
             .map_err(|e| e.flatten_map::<TransportLinkError>())?;
@@ -184,7 +187,10 @@ impl<LinkManager> TransportLinkManager<LinkManager> {
                 .await
         };
 
-        let transport = with_timeout(self.open_timeout.try_into().unwrap(), connect())
+        let transport = with_timeout(
+            embassy_time::Duration::try_from(self.open_timeout).unwrap(),
+            connect(),
+        )
             .await
             .map_err(|_| TransportLinkError::OpenTimeout)?
             .map_err(|e| e.flatten_map::<TransportLinkError>())?;
@@ -201,11 +207,10 @@ impl<LinkManager> TransportLinkManager<LinkManager> {
         LinkManager: ZLinkManager,
         Buff: AsMut<[u8]> + AsRef<[u8]> + Clone,
     {
-        let mut link = self.link_manager.connect(endpoint).await?;
-
-        let connect = async || {
+        let connect = async {
+            let mut link = self.link_manager.connect(endpoint).await?;
             let streamed = link.is_streamed();
-            Transport::builder(buff)
+            let transport = Transport::builder(buff)
                 .with_zid(self.zid)
                 .with_lease(self.lease)
                 .with_resolution(self.resolution)
@@ -223,14 +228,17 @@ impl<LinkManager> TransportLinkManager<LinkManager> {
                 .with_prefixed(streamed)
                 .finish_async()
                 .await
+                .map_err(|e| e.flatten_map::<TransportLinkError>())?;
+
+            Ok::<_, TransportLinkError>(TransportLink::new(link, transport))
         };
 
-        let transport = with_timeout(self.open_timeout.try_into().unwrap(), connect())
-            .await
-            .map_err(|_| TransportLinkError::OpenTimeout)?
-            .map_err(|e| e.flatten_map::<TransportLinkError>())?;
-
-        Ok(TransportLink::new(link, transport))
+        with_timeout(
+            embassy_time::Duration::try_from(self.open_timeout).unwrap(),
+            connect,
+        )
+        .await
+        .map_err(|_| TransportLinkError::OpenTimeout)?
     }
 
     pub async fn listen<Buff>(
@@ -265,7 +273,10 @@ impl<LinkManager> TransportLinkManager<LinkManager> {
                 .await
         };
 
-        let transport = with_timeout(self.open_timeout.try_into().unwrap(), listen())
+        let transport = with_timeout(
+            embassy_time::Duration::try_from(self.open_timeout).unwrap(),
+            listen(),
+        )
             .await
             .map_err(|_| TransportLinkError::OpenTimeout)?
             .map_err(|e| e.flatten_map::<TransportLinkError>())?;
