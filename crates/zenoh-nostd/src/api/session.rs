@@ -201,11 +201,23 @@ impl<'res, Config: ZSessionConfig> SessionBuilder<'res, Config> {
         self,
         endpoint: Endpoint<'_>,
     ) -> core::result::Result<Session<'res, Config>, TransportLinkError> {
-        let transport = self
+        self.try_connect(endpoint).await.map_err(|(_, err)| err)
+    }
+
+    /// Attempts to establish an outgoing connection, returning `self` on failure so callers can retry.
+    pub async fn try_connect(
+        self,
+        endpoint: Endpoint<'_>,
+    ) -> core::result::Result<Session<'res, Config>, (Self, TransportLinkError)> {
+        let transport = match self
             .config
             .transports()
             .connect(endpoint, self.config.buff())
-            .await?;
+            .await
+        {
+            Ok(transport) => transport,
+            Err(err) => return Err((self, err)),
+        };
         Ok(self.finish(transport))
     }
 
@@ -214,11 +226,23 @@ impl<'res, Config: ZSessionConfig> SessionBuilder<'res, Config> {
         self,
         endpoint: Endpoint<'_>,
     ) -> core::result::Result<Session<'res, Config>, TransportLinkError> {
-        let transport = self
+        self.try_listen(endpoint).await.map_err(|(_, err)| err)
+    }
+
+    /// Attempts to accept an incoming connection, returning `self` on failure so callers can retry.
+    pub async fn try_listen(
+        self,
+        endpoint: Endpoint<'_>,
+    ) -> core::result::Result<Session<'res, Config>, (Self, TransportLinkError)> {
+        let transport = match self
             .config
             .transports()
             .listen(endpoint, self.config.buff())
-            .await?;
+            .await
+        {
+            Ok(transport) => transport,
+            Err(err) => return Err((self, err)),
+        };
         Ok(self.finish(transport))
     }
 
@@ -271,8 +295,24 @@ impl<Config: ZSessionConfig + 'static> StaticSessionBuilder<Config> {
         self,
         endpoint: Endpoint<'_>,
     ) -> core::result::Result<&'static Session<'static, Config>, TransportLinkError> {
-        let session = self.builder.connect(endpoint).await?;
-        Ok(self.session.init(session))
+        self.try_connect(endpoint).await.map_err(|(_, err)| err)
+    }
+
+    /// Attempts to establish an outgoing connection, returning `self` on failure so callers can retry.
+    pub async fn try_connect(
+        self,
+        endpoint: Endpoint<'_>,
+    ) -> core::result::Result<&'static Session<'static, Config>, (Self, TransportLinkError)> {
+        match self.builder.try_connect(endpoint).await {
+            Ok(session) => Ok(self.session.init(session)),
+            Err((builder, err)) => Err((
+                Self {
+                    builder,
+                    session: self.session,
+                },
+                err,
+            )),
+        }
     }
 
     /// Accepts an incoming connection and stores the session for the program's lifetime.
@@ -280,8 +320,24 @@ impl<Config: ZSessionConfig + 'static> StaticSessionBuilder<Config> {
         self,
         endpoint: Endpoint<'_>,
     ) -> core::result::Result<&'static Session<'static, Config>, TransportLinkError> {
-        let session = self.builder.listen(endpoint).await?;
-        Ok(self.session.init(session))
+        self.try_listen(endpoint).await.map_err(|(_, err)| err)
+    }
+
+    /// Attempts to accept an incoming connection, returning `self` on failure so callers can retry.
+    pub async fn try_listen(
+        self,
+        endpoint: Endpoint<'_>,
+    ) -> core::result::Result<&'static Session<'static, Config>, (Self, TransportLinkError)> {
+        match self.builder.try_listen(endpoint).await {
+            Ok(session) => Ok(self.session.init(session)),
+            Err((builder, err)) => Err((
+                Self {
+                    builder,
+                    session: self.session,
+                },
+                err,
+            )),
+        }
     }
 }
 
