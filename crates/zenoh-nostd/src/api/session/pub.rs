@@ -17,6 +17,7 @@ where
     session: &'a Session<'res, Config>,
 
     ke: &'a keyexpr,
+    ke_id: Option<u16>,
 
     encoding: Encoding<'a>,
     timestamp: Option<Timestamp>,
@@ -38,13 +39,19 @@ where
         }
     }
 
-    #[allow(dead_code)]
-    async fn undeclare(self) -> core::result::Result<(), SessionError> {
-        todo!("send undeclare interest")
+    pub async fn undeclare(self) -> core::result::Result<(), SessionError> {
+        if let Some(id) = self.ke_id {
+            self.session.undeclare_tx_keyexpr(id).await?;
+        }
+        Ok(())
     }
 
     pub fn keyexpr(&self) -> &keyexpr {
         self.ke
+    }
+
+    pub fn keyexpr_id(&self) -> Option<u16> {
+        self.ke_id
     }
 }
 
@@ -95,10 +102,16 @@ where
     }
 
     pub async fn finish(self) -> core::result::Result<Publisher<'a, 'res, Config>, SessionError> {
-        // TODO: send interest msg
+        let mut tx_keyexprs = self.session.tx_keyexprs().await;
+        let ke_id = self
+            .session
+            .try_declare_tx_keyexpr_locked(&mut tx_keyexprs, self.ke)
+            .await?;
+
         Ok(Publisher {
             session: self.session,
             ke: self.ke,
+            ke_id,
             encoding: self.encoding,
             timestamp: self.timestamp,
             attachment: self.attachment,

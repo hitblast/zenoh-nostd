@@ -24,8 +24,10 @@ where
                         payload: PushBody::Put(Put { payload, .. }),
                         ..
                     }) => {
-                        let ke = wire_expr.suffix;
-                        let ke = keyexpr::new(ke)?;
+                        let resolved = self
+                            .resolve_wire_expr(&state.rx_keyexprs, &wire_expr)
+                            .await?;
+                        let ke = resolved.as_keyexpr();
                         let sample = Sample::new(ke, payload);
 
                         for cb in state.sub_callbacks.intersects(ke) {
@@ -38,8 +40,10 @@ where
                         payload,
                         ..
                     }) => {
-                        let ke = wire_expr.suffix;
-                        let ke = keyexpr::new(ke)?;
+                        let resolved = self
+                            .resolve_wire_expr(&state.rx_keyexprs, &wire_expr)
+                            .await?;
+                        let ke = resolved.as_keyexpr();
                         let response = match payload {
                             ResponseBody::Reply(Reply {
                                 payload: PushBody::Put(Put { payload, .. }),
@@ -67,8 +71,10 @@ where
                             }),
                         ..
                     }) => {
-                        let ke = wire_expr.suffix;
-                        let ke = keyexpr::new(ke)?;
+                        let resolved = self
+                            .resolve_wire_expr(&state.rx_keyexprs, &wire_expr)
+                            .await?;
+                        let ke = resolved.as_keyexpr();
                         let query = QueryableQuery::new(
                             self,
                             id,
@@ -90,6 +96,39 @@ where
                             cb.call(&query).await;
                         }
                     }
+                    NetworkBody::Declare(Declare { body, .. }) => match body {
+                        DeclareBody::DeclareKeyExpr(DeclareKeyExpr { id, wire_expr }) => {
+                            if id == 0 {
+                                zenoh_proto::warn!("Ignoring DeclareKeyExpr with reserved id 0");
+                            } else {
+                                let resolved = self
+                                    .resolve_wire_expr(&state.rx_keyexprs, &wire_expr)
+                                    .await?;
+                                match resolved.into_owned() {
+                                    Ok(ke_str) => {
+                                        if let Err(err) = state.rx_keyexprs.insert(id, ke_str) {
+                                            zenoh_proto::warn!(
+                                                "Could not store remote keyexpr id {}: {}",
+                                                id,
+                                                err
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        zenoh_proto::warn!(
+                                            "Remote keyexpr id {} too long to store: {}",
+                                            id,
+                                            err
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id }) => {
+                            state.rx_keyexprs.remove(id);
+                        }
+                        _ => {}
+                    },
                     NetworkBody::Interest(Interest {
                         id,
                         mode,
@@ -100,32 +139,61 @@ where
                         ..
                     }) => {
                         let opts = InterestOptions { options };
-                        if opts.tokens()
+                        if (opts.keyexprs() || opts.tokens())
                             && matches!(mode, InterestMode::Current | InterestMode::CurrentFuture)
                         {
-                            let filter = match wire_expr {
-                                Some(we) if !we.suffix.is_empty() => Some(keyexpr::new(we.suffix)?),
+                            let resolved_filter = match &wire_expr {
+                                Some(we) if we.scope != 0 || !we.suffix.is_empty() => Some(
+                                    self.resolve_wire_expr(&state.rx_keyexprs, we)
+                                        .await?,
+                                ),
                                 _ => None,
                             };
+                            let filter = resolved_filter.as_ref().map(|ke| ke.as_keyexpr());
+
+                            if opts.keyexprs() {
+                                let tx_keyexprs = self.tx_keyexprs().await;
+                                let mut tx = self.driver.tx().await;
+                                for (ke_id, ke_str) in tx_keyexprs.matching(filter) {
+                                    let msg = Declare {
+                                        id: Some(id),
+                                        body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {
+                                            id: ke_id,
+                                            wire_expr: WireExpr::from(
+                                                keyexpr::from_str_unchecked(ke_str),
+                                            ),
+                                        }),
+                                        ..Default::default()
+                                    };
+                                    tx.send(core::iter::once(NetworkMessage {
+                                        reliability: Reliability::default(),
+                                        qos: QoS::declare(),
+                                        body: NetworkBody::Declare(msg),
+                                    }))
+                                    .await?;
+                                }
+                            }
 
                             let mut tx = self.driver.tx().await;
-                            for (token_id, token_ke) in state.matching_tokens(filter) {
-                                let msg = Declare {
-                                    id: Some(id),
-                                    body: DeclareBody::DeclareToken(DeclareToken {
-                                        id: token_id,
-                                        wire_expr: WireExpr::from(keyexpr::from_str_unchecked(
-                                            token_ke,
-                                        )),
-                                    }),
-                                    ..Default::default()
-                                };
-                                tx.send(core::iter::once(NetworkMessage {
-                                    reliability: Reliability::default(),
-                                    qos: QoS::declare(),
-                                    body: NetworkBody::Declare(msg),
-                                }))
-                                .await?;
+                            if opts.tokens() {
+                                for (token_id, token_ke) in state.matching_tokens(filter) {
+                                    let msg = Declare {
+                                        id: Some(id),
+                                        body: DeclareBody::DeclareToken(DeclareToken {
+                                            id: token_id,
+                                            wire_expr: WireExpr::from(keyexpr::from_str_unchecked(
+                                                token_ke,
+                                            )),
+                                        }),
+                                        ..Default::default()
+                                    };
+                                    tx.send(core::iter::once(NetworkMessage {
+                                        reliability: Reliability::default(),
+                                        qos: QoS::declare(),
+                                        body: NetworkBody::Declare(msg),
+                                    }))
+                                    .await?;
+                                }
                             }
 
                             let final_msg = Declare {

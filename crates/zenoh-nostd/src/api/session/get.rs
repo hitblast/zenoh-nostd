@@ -7,7 +7,7 @@ use embassy_time::{Instant, Timer};
 use zenoh_proto::{
     SessionError,
     exts::{QoS, Value},
-    fields::{ConsolidationMode, Reliability, WireExpr},
+    fields::{ConsolidationMode, Reliability},
     keyexpr,
     msgs::{NetworkBody, NetworkMessage, Query, Request, RequestBody},
 };
@@ -230,9 +230,10 @@ where
                 .insert(rid, self.ke, Some(timedout), callback)?;
         }
 
+        let tx_keyexprs = self.session.tx_keyexprs().await;
         let msg = Request {
             id: rid,
-            wire_expr: WireExpr::from(self.ke),
+            wire_expr: tx_keyexprs.wire_expr(self.ke),
             payload: RequestBody::Query(Query {
                 consolidation: ConsolidationMode::None,
                 parameters: self.parameters.unwrap_or_default(),

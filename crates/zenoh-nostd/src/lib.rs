@@ -26,7 +26,7 @@ pub mod session {
         response::*,
         sample::*,
         session::{Session, SessionBuilder, StaticSessionBuilder},
-        session::{get::*, liveliness::*, r#pub::*, put::*, querier::*, queryable::*, sub::*},
+        session::{get::*, ke::*, liveliness::*, r#pub::*, put::*, querier::*, queryable::*, sub::*},
     };
 
     pub mod zenoh {

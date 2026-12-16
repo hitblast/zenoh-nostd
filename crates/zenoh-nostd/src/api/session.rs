@@ -3,7 +3,15 @@ use embassy_sync::{
     mutex::{Mutex, MutexGuard},
 };
 use static_cell::StaticCell;
-use zenoh_proto::{CollectionError, Endpoint, TransportLinkError, fields::ZenohIdProto, keyexpr};
+use zenoh_proto::{
+    CollectionError, Endpoint, SessionError, TransportLinkError,
+    fields::{Mapping, WireExpr, ZenohIdProto},
+    keyexpr,
+};
+
+use self::ke::{
+    ResolvedKeyexpr, RxKeyExprRegistry, TxKeyExprRegistry, combine_keyexpr, to_keyexpr_string,
+};
 
 use crate::{
     api::callbacks::ZCallbacks,
@@ -16,6 +24,7 @@ use crate::{
 mod run;
 
 pub mod get;
+pub mod ke;
 pub mod liveliness;
 pub mod r#pub;
 pub mod put;
@@ -95,6 +104,7 @@ where
     get_callbacks: Config::GetCallbacks<'res>,
     queryable_callbacks: Config::QueryableCallbacks<'res>,
     tokens: TokenRegistry,
+    pub(crate) rx_keyexprs: RxKeyExprRegistry,
 }
 
 impl<'res, Config> SessionState<'res, Config>
@@ -108,6 +118,7 @@ where
             get_callbacks: Config::GetCallbacks::empty(),
             queryable_callbacks: Config::QueryableCallbacks::empty(),
             tokens: TokenRegistry::new(),
+            rx_keyexprs: RxKeyExprRegistry::new(),
         }
     }
 
@@ -139,6 +150,7 @@ where
 {
     driver: Driver<'res, <Config::LinkManager as ZLinkManager>::Link<'res>, Config::Buff>,
     state: Mutex<NoopRawMutex, SessionState<'res, Config>>,
+    tx_keyexprs: Mutex<NoopRawMutex, TxKeyExprRegistry>,
 }
 
 impl<'res, Config> Session<'res, Config>
@@ -154,11 +166,50 @@ where
         Self {
             driver: Driver::new(transport),
             state: Mutex::new(SessionState::new()),
+            tx_keyexprs: Mutex::new(TxKeyExprRegistry::new()),
         }
     }
 
     pub(crate) async fn state(&self) -> MutexGuard<'_, NoopRawMutex, SessionState<'res, Config>> {
         self.state.lock().await
+    }
+
+    pub(crate) async fn tx_keyexprs(&self) -> MutexGuard<'_, NoopRawMutex, TxKeyExprRegistry> {
+        self.tx_keyexprs.lock().await
+    }
+
+    pub(crate) async fn resolve_wire_expr<'a>(
+        &self,
+        rx_keyexprs: &'a RxKeyExprRegistry,
+        we: &WireExpr<'a>,
+    ) -> core::result::Result<ResolvedKeyexpr<'a>, SessionError> {
+        if we.scope == 0 {
+            return Ok(ResolvedKeyexpr::Borrowed(keyexpr::new(we.suffix)?));
+        }
+
+        match we.mapping {
+            Mapping::Sender => {
+                let prefix = rx_keyexprs
+                    .get(we.scope)
+                    .ok_or(CollectionError::KeyNotFound)?;
+                if we.suffix.is_empty() {
+                    Ok(ResolvedKeyexpr::Borrowed(prefix))
+                } else {
+                    Ok(ResolvedKeyexpr::Owned(combine_keyexpr(prefix, we.suffix)?))
+                }
+            }
+            Mapping::Receiver => {
+                let tx_keyexprs = self.tx_keyexprs().await;
+                let prefix = tx_keyexprs
+                    .get(we.scope)
+                    .ok_or(CollectionError::KeyNotFound)?;
+                if we.suffix.is_empty() {
+                    Ok(ResolvedKeyexpr::Owned(to_keyexpr_string(prefix.as_str())?))
+                } else {
+                    Ok(ResolvedKeyexpr::Owned(combine_keyexpr(prefix, we.suffix)?))
+                }
+            }
+        }
     }
 
     /// Returns this session's local Zenoh ID.

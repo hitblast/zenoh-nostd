@@ -3,7 +3,7 @@ use embassy_sync::channel::{DynamicReceiver, DynamicSender};
 use zenoh_proto::{
     SessionError,
     exts::QoS,
-    fields::{ConsolidationMode, Reliability, WireExpr},
+    fields::{ConsolidationMode, Reliability},
     keyexpr,
     msgs::*,
 };
@@ -41,6 +41,7 @@ where
 {
     session: &'static Session<'static, Config>,
     id: u32,
+    ke_id: Option<u16>,
     receiver: Option<DynamicReceiver<'static, OwnedQuery>>,
 }
 
@@ -74,6 +75,10 @@ where
                 body: NetworkBody::Declare(msg),
             }))
             .await?;
+
+        if let Some(ke_id) = self.ke_id {
+            self.session.undeclare_tx_keyexpr(ke_id).await?;
+        }
 
         todo!("Also stop the channel if any")
     }
@@ -220,16 +225,30 @@ where
                 .insert(id, self.ke, None, callback)?;
         }
 
+        let mut tx_keyexprs = self.session.tx_keyexprs().await;
+        let ke_id = match self
+            .session
+            .try_declare_tx_keyexpr_locked(&mut tx_keyexprs, self.ke)
+            .await
+        {
+            Ok(ke_id) => ke_id,
+            Err(err) => {
+                let _ = state.queryable_callbacks.remove(id);
+                return Err(err);
+            }
+        };
+
         let msg = Declare {
             body: DeclareBody::DeclareQueryable(DeclareQueryable {
                 id,
-                wire_expr: WireExpr::from(self.ke),
+                wire_expr: tx_keyexprs.wire_expr(self.ke),
                 ..Default::default()
             }),
             ..Default::default()
         };
 
-        self.session
+        if let Err(err) = self
+            .session
             .driver
             .tx()
             .await
@@ -238,10 +257,21 @@ where
                 qos: QoS::default(),
                 body: NetworkBody::Declare(msg),
             }))
-            .await?;
+            .await
+        {
+            let _ = state.queryable_callbacks.remove(id);
+            if let Some(ke_id) = ke_id {
+                let _ = self
+                    .session
+                    .undeclare_tx_keyexpr_locked(&mut tx_keyexprs, ke_id)
+                    .await;
+            }
+            return Err(err.into());
+        }
 
         Ok(Queryable {
             id,
+            ke_id,
             session: self.session,
             receiver: self.receiver,
         })
@@ -267,6 +297,7 @@ where
         ke: &keyexpr,
         payload: &[u8],
     ) -> core::result::Result<(), SessionError> {
+        let tx_keyexprs = self.tx_keyexprs().await;
         Ok(self
             .driver
             .tx()
@@ -276,7 +307,7 @@ where
                 qos: QoS::default(),
                 body: NetworkBody::Response(Response {
                     rid,
-                    wire_expr: WireExpr::from(ke),
+                    wire_expr: tx_keyexprs.wire_expr(ke),
                     payload: ResponseBody::Reply(Reply {
                         consolidation: ConsolidationMode::None,
                         payload: PushBody::Put(Put {
@@ -296,6 +327,7 @@ where
         ke: &keyexpr,
         payload: &[u8],
     ) -> core::result::Result<(), SessionError> {
+        let tx_keyexprs = self.tx_keyexprs().await;
         Ok(self
             .driver
             .tx()
@@ -305,7 +337,7 @@ where
                 qos: QoS::default(),
                 body: NetworkBody::Response(Response {
                     rid,
-                    wire_expr: WireExpr::from(ke),
+                    wire_expr: tx_keyexprs.wire_expr(ke),
                     payload: ResponseBody::Err(Err {
                         payload,
                         ..Default::default()

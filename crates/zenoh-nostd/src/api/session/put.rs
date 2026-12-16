@@ -56,8 +56,9 @@ where
     }
 
     pub async fn finish(self) -> core::result::Result<(), SessionError> {
+        let tx_keyexprs = self.session.tx_keyexprs().await;
         let msg = Push {
-            wire_expr: WireExpr::from(self.ke),
+            wire_expr: tx_keyexprs.wire_expr(self.ke),
             payload: PushBody::Put(Put {
                 payload: self.payload,
                 encoding: self.encoding,

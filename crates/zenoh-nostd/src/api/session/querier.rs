@@ -9,6 +9,7 @@ where
 {
     session: &'a Session<'res, Config>,
     ke: &'static keyexpr,
+    ke_id: Option<u16>,
     parameters: Option<&'a str>,
     payload: Option<&'a [u8]>,
     timeout: Option<Duration>,
@@ -32,6 +33,9 @@ where
 
     #[allow(dead_code)]
     async fn undeclare(self) -> core::result::Result<(), SessionError> {
+        if let Some(id) = self.ke_id {
+            self.session.undeclare_tx_keyexpr(id).await?;
+        }
         todo!("send undeclare interest")
     }
 
@@ -81,10 +85,17 @@ where
     }
 
     pub async fn finish(self) -> core::result::Result<Querier<'a, 'res, Config>, SessionError> {
+        let mut tx_keyexprs = self.session.tx_keyexprs().await;
+        let ke_id = self
+            .session
+            .try_declare_tx_keyexpr_locked(&mut tx_keyexprs, self.ke)
+            .await?;
+
         // TODO: send interest msg
         Ok(Querier {
             session: self.session,
             ke: self.ke,
+            ke_id,
             parameters: self.parameters,
             payload: self.payload,
             timeout: self.timeout,

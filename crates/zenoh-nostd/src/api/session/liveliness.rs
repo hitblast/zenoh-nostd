@@ -1,7 +1,7 @@
 use zenoh_proto::{
     SessionError,
     exts::QoS,
-    fields::{Reliability, WireExpr},
+    fields::Reliability,
     keyexpr,
     msgs::{Declare, DeclareBody, DeclareToken, NetworkBody, NetworkMessage, UndeclareToken},
 };
@@ -117,10 +117,11 @@ where
         let id = state.next();
         state.insert_token(id, self.ke)?;
 
+        let tx_keyexprs = self.session.tx_keyexprs().await;
         let msg = Declare {
             body: DeclareBody::DeclareToken(DeclareToken {
                 id,
-                wire_expr: WireExpr::from(self.ke),
+                wire_expr: tx_keyexprs.wire_expr(self.ke),
             }),
             ..Default::default()
         };

@@ -33,6 +33,7 @@ where
 {
     id: u32,
     ke: &'static keyexpr,
+    ke_id: Option<u16>,
     session: &'a Session<'res, Config>,
     receiver: Option<DynamicReceiver<'res, OwnedSample>>,
 }
@@ -64,6 +65,10 @@ where
                 body: NetworkBody::Declare(msg),
             }))
             .await?;
+
+        if let Some(ke_id) = self.ke_id {
+            self.session.undeclare_tx_keyexpr(ke_id).await?;
+        }
 
         todo!("Also stop the channel if any")
     }
@@ -191,15 +196,29 @@ where
             state.sub_callbacks.insert(id, self.ke, None, callback)?;
         }
 
+        let mut tx_keyexprs = self.session.tx_keyexprs().await;
+        let ke_id = match self
+            .session
+            .try_declare_tx_keyexpr_locked(&mut tx_keyexprs, self.ke)
+            .await
+        {
+            Ok(ke_id) => ke_id,
+            Err(err) => {
+                let _ = state.sub_callbacks.remove(id);
+                return Err(err);
+            }
+        };
+
         let msg = Declare {
             body: DeclareBody::DeclareSubscriber(DeclareSubscriber {
                 id,
-                wire_expr: WireExpr::from(self.ke),
+                wire_expr: tx_keyexprs.wire_expr(self.ke),
             }),
             ..Default::default()
         };
 
-        self.session
+        if let Err(err) = self
+            .session
             .driver
             .tx()
             .await
@@ -208,10 +227,21 @@ where
                 qos: QoS::default(),
                 body: NetworkBody::Declare(msg),
             }))
-            .await?;
+            .await
+        {
+            let _ = state.sub_callbacks.remove(id);
+            if let Some(ke_id) = ke_id {
+                let _ = self
+                    .session
+                    .undeclare_tx_keyexpr_locked(&mut tx_keyexprs, ke_id)
+                    .await;
+            }
+            return Err(err.into());
+        }
 
         Ok(Subscriber {
             ke: self.ke,
+            ke_id,
             id,
             session: self.session,
             receiver: self.receiver,
